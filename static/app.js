@@ -357,6 +357,7 @@ function sidePanel() {
         await reload();
       }) }, "Borrar")),
     el("h3", {}, "Progenitores"), el("div", {}, chips(parents, "Sin datos")),
+    el("button", { onclick: () => personDialog(null, null, { type: "parent", person_id: p.id }) }, "+ Crear progenitor/a"),
     el("h3", {}, "Hijos"), el("div", {}, chips(children, "Ninguno")),
     el("button", { onclick: () => personDialog(null, p.id) }, "+ Hijo/a"),
     el("h3", {}, "Parejas y matrimonios"),
@@ -375,13 +376,15 @@ function sidePanel() {
             await reload();
           }) }, "Borrar")));
     }),
-    el("button", { onclick: () => unionDialog(null, p.id) }, "+ Pareja"),
+    el("div", { className: "row" },
+      el("button", { onclick: () => personDialog(null, null, { type: "partner", person_id: p.id }) }, "+ Crear pareja"),
+      el("button", { onclick: () => unionDialog(null, p.id) }, "+ Vincular pareja existente")),
     el("h3", {}, "Fotografías y documentos"), filesBlock("person_id", p.id, "photo"));
 }
 
 // ------------------------------------------------------------ formularios
 
-function personDialog(person = null, parentId = null) {
+function personDialog(person = null, parentId = null, relation = null) {
   const p = person || { given_name: "", surname: "", sex: "U", birth_text: "", birth_place: "", deceased: false, death_text: "", death_place: "", notes: "" };
   const rows = el("div");
   const addParent = (id = "", kind = "birth") => {
@@ -395,9 +398,15 @@ function personDialog(person = null, parentId = null) {
   if (parentId) addParent(parentId);
   const deceased = el("input", { type: "checkbox", name: "deceased", checked: p.deceased });
   const dates = { placeholder: "12/05/1890, 1890 o h. 1890" };
-  openDialog(person ? "Editar persona" : "Nueva persona", [
+  const title = person ? "Editar persona"
+    : relation?.type === "parent" ? `Nuevo/a progenitor/a de ${fullName(byId(relation.person_id))}`
+    : relation?.type === "partner" ? `Nueva pareja de ${fullName(byId(relation.person_id))}`
+    : parentId ? `Nuevo/a hijo/a de ${fullName(byId(parentId))}` : "Nueva persona";
+  openDialog(title, [
     field("Nombre", "given_name", p.given_name, { maxLength: 150, autofocus: true }),
     field("Apellidos", "surname", p.surname, { maxLength: 150 }),
+    relation?.type === "parent" && el("label", {}, "Tipo de progenitor/a",
+      select("relation_kind", [["birth", "Biológico/a"], ["adopted", "Adoptivo/a"]], "birth")),
     el("label", {}, "Sexo", select("sex", [["U", "Sin especificar"], ["F", "Mujer"], ["M", "Hombre"]], p.sex)),
     el("div", { className: "row" }, el("div", { className: "grow" }, field("Fecha de nacimiento", "birth_date", p.birth_text, dates)),
       el("div", { className: "grow" }, field("Lugar de nacimiento", "birth_place", p.birth_place))),
@@ -411,6 +420,11 @@ function personDialog(person = null, parentId = null) {
     const body = Object.fromEntries(new FormData(form));
     delete body.parent; delete body.kind;
     body.deceased = deceased.checked;
+    if (relation) {
+      body.relation = { ...relation };
+      if (relation.type === "parent") body.relation.kind = body.relation_kind;
+    }
+    delete body.relation_kind;
     body.parents = [...rows.children].map(r => ({ id: Number(r.querySelector("[name=parent]").value), kind: r.querySelector("[name=kind]").value }))
       .filter(x => x.id);
     const r = await api(`/trees/${tree.id}/persons` + (person ? "/" + person.id : ""), person ? "PUT" : "POST", body);

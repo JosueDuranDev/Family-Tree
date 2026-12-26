@@ -9,6 +9,13 @@ pub struct ParentInput { id: i64, #[serde(default = "birth")] kind: String }
 fn birth() -> String { "birth".into() }
 
 #[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum PersonRelation {
+    Parent { person_id: i64, #[serde(default = "birth")] kind: String },
+    Partner { person_id: i64 },
+}
+
+#[derive(Deserialize)]
 pub struct PersonInput {
     #[serde(default)] given_name: String,
     #[serde(default)] surname: String,
@@ -20,6 +27,7 @@ pub struct PersonInput {
     #[serde(default)] death_place: String,
     #[serde(default)] notes: String,
     #[serde(default)] parents: Vec<ParentInput>,
+    #[serde(default)] relation: Option<PersonRelation>,
 }
 
 fn text(value: &str, max: usize, field: &str) -> Result<String> {
@@ -50,6 +58,9 @@ async fn person_exists(db: &mut MySqlConnection, tree: i64, id: i64) -> Result<(
 }
 
 async fn save(tx: &mut MySqlConnection, tree: i64, id: Option<i64>, p: PersonInput) -> Result<i64> {
+    if id.is_some() && p.relation.is_some() {
+        return Err(AppError::bad("La relación contextual solo se admite al crear una persona"));
+    }
     let given = text(&p.given_name, 150, "Nombre")?;
     let surname = text(&p.surname, 150, "Apellidos")?;
     if given.is_empty() && surname.is_empty() { return Err(AppError::bad("Indica al menos el nombre o los apellidos")); }
@@ -58,6 +69,24 @@ async fn save(tx: &mut MySqlConnection, tree: i64, id: Option<i64>, p: PersonInp
     let death_date = date(&p.death_date, "Fecha de defunción")?;
     let death_place = text(&p.death_place, 255, "Lugar de defunción")?;
     let deceased = p.deceased || !death_date.is_empty() || !death_place.is_empty();
+
+    if p.parents.iter().filter(|x| x.kind == "birth").count() > 2 {
+        return Err(AppError::bad("Como máximo dos progenitores biológicos"));
+    }
+    if let Some(relation) = &p.relation {
+        match relation {
+            PersonRelation::Parent { person_id, kind } => {
+                person_exists(&mut *tx, tree, *person_id).await?;
+                if kind != "adopted" {
+                    let count: i64 = sqlx::query_scalar(
+                        "SELECT COUNT(*) FROM parent_links WHERE tree_id = ? AND child_id = ? AND kind = 'birth'")
+                        .bind(tree).bind(person_id).fetch_one(&mut *tx).await?;
+                    if count >= 2 { return Err(AppError::bad("Como máximo dos progenitores biológicos")); }
+                }
+            }
+            PersonRelation::Partner { person_id } => person_exists(&mut *tx, tree, *person_id).await?,
+        }
+    }
 
     let sql = if id.is_some() {
         "UPDATE persons SET given_name=?, surname=?, sex=?, birth_date=?, birth_place=?, deceased=?, death_date=?, death_place=?, notes=?
@@ -73,9 +102,6 @@ async fn save(tx: &mut MySqlConnection, tree: i64, id: Option<i64>, p: PersonInp
     let done = q.execute(&mut *tx).await?;
     let id = id.unwrap_or_else(|| done.last_insert_id() as i64);
 
-    if p.parents.iter().filter(|x| x.kind == "birth").count() > 2 {
-        return Err(AppError::bad("Como máximo dos progenitores biológicos"));
-    }
     sqlx::query("DELETE FROM parent_links WHERE tree_id = ? AND child_id = ?").bind(tree).bind(id).execute(&mut *tx).await?;
     let mut seen = Vec::new();
     for parent in &p.parents {
@@ -86,6 +112,20 @@ async fn save(tx: &mut MySqlConnection, tree: i64, id: Option<i64>, p: PersonInp
         let kind = if parent.kind == "adopted" { "adopted" } else { "birth" };
         sqlx::query("INSERT INTO parent_links (tree_id, parent_id, child_id, kind) VALUES (?,?,?,?)")
             .bind(tree).bind(parent.id).bind(id).bind(kind).execute(&mut *tx).await?;
+    }
+    if let Some(relation) = &p.relation {
+        match relation {
+            PersonRelation::Parent { person_id, kind } => {
+                let kind = if kind == "adopted" { "adopted" } else { "birth" };
+                sqlx::query("INSERT INTO parent_links (tree_id, parent_id, child_id, kind) VALUES (?,?,?,?)")
+                    .bind(tree).bind(id).bind(person_id).bind(kind).execute(&mut *tx).await?;
+            }
+            PersonRelation::Partner { person_id } => {
+                sqlx::query("INSERT INTO unions (partner_a, partner_b, married, marriage_date, marriage_place, notes, tree_id)
+                             VALUES (?, ?, FALSE, '', '', '', ?)")
+                    .bind(person_id).bind(id).bind(tree).execute(&mut *tx).await?;
+            }
+        }
     }
     let links: Vec<(i64, i64)> = sqlx::query_as("SELECT parent_id, child_id FROM parent_links WHERE tree_id = ?")
         .bind(tree).fetch_all(&mut *tx).await?;

@@ -85,6 +85,24 @@ assert p[luis]["inbreeding"] == 0.25 and p[nora]["inbreeding"] == 0.25 and p[eva
 k = {u["id"]: u["kinship"] for u in g["unions"]}
 assert k == {u1: None, u2: "progenitor e hijo/a", u3: "hermanos"}, k
 
+linked_parent = a(f"/trees/{t}/persons", "POST", {
+    "given_name": "Progenitor", "relation": {"type": "parent", "person_id": ana, "kind": "adopted"}
+})["id"]
+linked_partner = a(f"/trees/{t}/persons", "POST", {
+    "given_name": "Pareja", "relation": {"type": "partner", "person_id": juan}
+})["id"]
+a(f"/trees/{t}/persons", "POST", {
+    "given_name": "No debe persistir", "parents": [{"id": luis}],
+    "relation": {"type": "parent", "person_id": juan}
+}, expect=400)
+a(f"/trees/{t}/persons", "POST", {
+    "given_name": "Tampoco debe persistir", "relation": {"type": "parent", "person_id": 999999999}
+}, expect=404)
+g = a(f"/trees/{t}")
+assert {"parent_id": linked_parent, "child_id": ana, "kind": "adopted"} in g["links"]
+assert any({u["partner_a"], u["partner_b"]} == {juan, linked_partner} for u in g["unions"])
+assert not any(p["given_name"] in {"No debe persistir", "Tampoco debe persistir"} for p in g["persons"])
+
 # Aislamiento entre usuarios
 for path, method, body in [(f"/trees/{t}", "GET", None), (f"/trees/{t}", "DELETE", {}), (f"/media/{m1}", "GET", None),
                            (f"/trees/{t}/export", "GET", None), (f"/trees/{t}/persons", "POST", {"given_name": "Intruso"}),

@@ -25,6 +25,7 @@ Las tablas se crean solas al arrancar.
 
 - Registro e inicio de sesión; cada usuario solo ve sus árboles.
 - Personas con nacimiento y defunción; parejas con matrimonio.
+- Vista de lista ordenable por fecha, nombre, ciudad o coordenadas geográficas.
 - Fechas parciales o aproximadas: `12/05/1890`, `05/1890`, `1890`, `h. 1890`, `antes de 1900`, `después de 1900`.
 - Fotografías y partidas en JPG, PNG, GIF, WEBP o PDF (15 MB por archivo).
 - Importación y exportación GEDCOM 5.5.1. El ZIP incluye además las imágenes.
@@ -43,6 +44,24 @@ que alguien sea antepasado de sí mismo.
 Siempre crea un árbol nuevo. Solo se importan nombre, sexo, nacimiento, defunción,
 matrimonio, filiación, notas y archivos; el resto (bautismos, oficios, fuentes...) se
 ignora y se avisa. Conserva tu archivo original.
+
+## Orden geográfico de la lista
+
+Al elegir «Ciudad» o «Geografía», la aplicación pide confirmación antes de
+consultar los textos de lugar (nacimiento, matrimonio y defunción) mediante el
+servicio configurado en `GEOCODER_URL`. No envía nombres ni identificadores del
+árbol por separado; revisa que los propios textos de lugar no incluyan datos
+personales. Por defecto usa Nominatim de OpenStreetMap para normalizar localidades
+y obtener coordenadas. Las respuestas se guardan en la base de datos y las
+consultas se limitan globalmente a menos de una por segundo. Los resultados no
+encontrados también se guardan en caché.
+
+Se muestra la atribución a OpenStreetMap en la lista. El servicio público de
+Nominatim es adecuado para usos moderados y activados por el usuario; revisa su
+[política de uso](https://operations.osmfoundation.org/policies/nominatim/).
+Los datos de OpenStreetMap se distribuyen bajo la licencia ODbL.
+Para cambiar de proveedor, configura `GEOCODER_URL` con un endpoint de búsqueda
+compatible con Nominatim; para más volumen, usa un proxy o servicio propio.
 
 ## Antes de publicarlo en internet
 

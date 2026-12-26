@@ -115,16 +115,19 @@ async function showTrees() {
 
 // ------------------------------------------------------------ árbol
 
-let tree, selected = null, zoom = 1;
+let tree, selected = null, zoom = 1, viewMode = "graph", listSort = "name", geocodingPlaces = false;
+const placeGeocodes = new Map();
+const geocodeConsent = new Map();
 const byId = id => tree.persons.find(p => p.id === id);
 const fullName = p => `${p.given_name} ${p.surname}`.trim();
 const lifespan = p => [p.birth_text && "n. " + p.birth_text, p.death_text ? "† " + p.death_text : p.deceased && "†"].filter(Boolean).join("  ");
+const collator = new Intl.Collator("es", { sensitivity: "base", numeric: true });
 const personOptions = exclude => tree.persons.filter(p => p.id !== exclude)
   .map(p => [p.id, fullName(p) + (p.birth_text ? ` (${p.birth_text})` : "")])
   .sort((a, b) => a[1].localeCompare(b[1], "es"));
 
 async function showTree(id) {
-  if (tree?.id !== id) { selected = null; zoom = 1; }
+  if (tree?.id !== id) { selected = null; zoom = 1; viewMode = "graph"; listSort = "name"; }
   tree = await api("/trees/" + id);
   if (!byId(selected)) selected = null;
   const exportLink = (format, text) => el("a", { className: "button", href: `/api/trees/${id}/export?format=${format}`, download: "" }, text);
@@ -132,6 +135,8 @@ async function showTree(id) {
     el("button", { onclick: run(showTrees) }, "← Árboles"), el("h1", {}, tree.name), el("span", { className: "grow" }),
     el("button", { className: "primary", onclick: () => personDialog() }, "+ Persona"),
     el("button", { onclick: () => unionDialog() }, "+ Pareja"),
+    el("button", { "data-view": "graph", className: viewMode === "graph" ? "primary" : "", onclick: () => setView("graph") }, "Árbol"),
+    el("button", { "data-view": "list", className: viewMode === "list" ? "primary" : "", onclick: () => setView("list") }, "Lista"),
     exportLink("ged", "Exportar GEDCOM"), exportLink("zip", "Exportar ZIP"),
     el("button", { onclick: () => openDialog("Cambiar nombre", field("Nombre", "name", tree.name, { required: true }), async f => {
       await api("/trees/" + id, "PUT", { name: f.elements.name.value });
@@ -148,19 +153,197 @@ async function showTree(id) {
 }
 const reload = () => showTree(tree.id);
 
-function render() {
-  const scroll = $(".canvas") && [$(".canvas").scrollLeft, $(".canvas").scrollTop];
-  const canvas = el("div", { className: "canvas" });
-  if (tree.persons.length) {
-    canvas.append(drawGraph());
-    const setZoom = f => { zoom = Math.min(2, Math.max(0.3, zoom * f)); render(); };
-    canvas.append(el("div", { className: "zoom" }, el("button", { onclick: () => setZoom(1.25), title: "Acercar" }, "+"),
-      el("button", { onclick: () => setZoom(0.8), title: "Alejar" }, "−")));
-  } else {
-    canvas.append(el("div", { className: "box" }, "El árbol está vacío. Empieza con «+ Persona»."));
+function setView(mode) {
+  viewMode = mode;
+  for (const button of $("#bar").querySelectorAll("[data-view]")) {
+    button.className = button.dataset.view === mode ? "primary" : "";
   }
-  $("#app").replaceChildren(el("div", { className: "editor" }, canvas, sidePanel()));
-  if (scroll) [canvas.scrollLeft, canvas.scrollTop] = scroll;
+  render();
+}
+
+function personEvents(person) {
+  return [
+    { label: "Nacimiento", date: person.birth_text, rawDate: person.birth_date, place: person.birth_place },
+    ...tree.unions
+      .filter(u => u.partner_a === person.id || u.partner_b === person.id)
+      .map(u => ({ label: "Matrimonio", date: u.marriage_text, rawDate: u.marriage_date, place: u.marriage_place })),
+    { label: "Defunción", date: person.death_text, rawDate: person.death_date, place: person.death_place },
+  ].filter(event => event.date || event.place);
+}
+
+function eventDateKey(value) {
+  if (!value) return null;
+  const text = value.toUpperCase();
+  const months = { JAN: 1, FEB: 2, MAR: 3, APR: 4, MAY: 5, JUN: 6, JUL: 7, AUG: 8, SEP: 9, OCT: 10, NOV: 11, DEC: 12 };
+  const full = text.match(/\b(\d{1,2})\s+(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)\s+(\d{3,4})\b/);
+  if (full) return Number(full[3]) * 10000 + months[full[2]] * 100 + Number(full[1]);
+  const partial = text.match(/\b(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)\s+(\d{3,4})\b/);
+  if (partial) return Number(partial[2]) * 10000 + months[partial[1]] * 100;
+  const year = text.match(/\b\d{3,4}\b/);
+  return year ? Number(year[0]) * 10000 : null;
+}
+
+function sortDate(person) {
+  return personEvents(person).map(event => eventDateKey(event.rawDate)).find(Number.isFinite) ?? null;
+}
+
+const normalizedPlaceKey = place => place.trim().replace(/\s+/g, " ").toLowerCase();
+const placesForTree = () => [...new Set(tree.persons.flatMap(personEvents)
+  .map(event => event.place.trim()).filter(Boolean))];
+
+async function geocodePlaces(places) {
+  const missing = [...new Map(places
+    .filter(place => !placeGeocodes.has(normalizedPlaceKey(place)))
+    .map(place => [normalizedPlaceKey(place), place])).values()];
+  const status = $("#geocode-status");
+  for (const [index, place] of missing.entries()) {
+    if (status) status.textContent = `Localizando lugares (${index + 1}/${missing.length})…`;
+    const result = await api(`/geocode?place=${encodeURIComponent(place)}`);
+    placeGeocodes.set(normalizedPlaceKey(place), result);
+  }
+}
+
+function firstEvent(person) {
+  return personEvents(person).find(event => event.place.trim());
+}
+
+function firstLocatedEvent(person) {
+  return personEvents(person).find(event => {
+    const geo = locationFor(event);
+    return geo?.city || geo?.display_name;
+  }) || firstEvent(person);
+}
+
+function locationFor(event) {
+  return event && placeGeocodes.get(normalizedPlaceKey(event.place));
+}
+
+function sortPeople(people) {
+  return [...people].sort((a, b) => {
+    if (listSort === "date") {
+      const aDate = sortDate(a), bDate = sortDate(b);
+      if (aDate !== bDate) return (aDate ?? Infinity) - (bDate ?? Infinity);
+    } else if (listSort === "city") {
+      const aEvent = firstLocatedEvent(a), bEvent = firstLocatedEvent(b);
+      const aGeo = locationFor(aEvent), bGeo = locationFor(bEvent);
+      const aCity = aGeo?.city || aGeo?.display_name || aEvent?.place || "";
+      const bCity = bGeo?.city || bGeo?.display_name || bEvent?.place || "";
+      const byCity = collator.compare(aCity, bCity);
+      if (byCity) return byCity;
+    } else if (listSort === "geography") {
+      const aGeo = locationFor(personEvents(a).find(event => {
+        const geo = locationFor(event);
+        return Number.isFinite(geo?.latitude) && Number.isFinite(geo?.longitude);
+      }));
+      const bGeo = locationFor(personEvents(b).find(event => {
+        const geo = locationFor(event);
+        return Number.isFinite(geo?.latitude) && Number.isFinite(geo?.longitude);
+      }));
+      const aKnown = Number.isFinite(aGeo?.latitude) && Number.isFinite(aGeo?.longitude);
+      const bKnown = Number.isFinite(bGeo?.latitude) && Number.isFinite(bGeo?.longitude);
+      if (aKnown !== bKnown) return aKnown ? -1 : 1;
+      if (aKnown) {
+        const byLatitude = aGeo.latitude - bGeo.latitude;
+        if (byLatitude) return byLatitude;
+        const byLongitude = aGeo.longitude - bGeo.longitude;
+        if (byLongitude) return byLongitude;
+      }
+    }
+    return collator.compare(fullName(a), fullName(b)) || a.id - b.id;
+  });
+}
+
+function renderList() {
+  const sort = select("sort", [
+    ["name", "Alfabético"],
+    ["date", "Fecha (nacimiento; si falta, matrimonio o defunción)"],
+    ["city", "Ciudad"],
+    ["geography", "Geografía (sur → norte; oeste → este)"],
+  ], listSort);
+  sort.disabled = geocodingPlaces;
+  sort.onchange = run(async event => {
+    const previous = listSort, next = sort.value;
+    const places = ["city", "geography"].includes(next) ? placesForTree() : [];
+    const consented = geocodeConsent.get(tree.id) || new Set();
+    const newPlaces = places.filter(place =>
+      !placeGeocodes.has(normalizedPlaceKey(place)) && !consented.has(normalizedPlaceKey(place)));
+    if (newPlaces.length) {
+      if (!confirm(`Se podrán consultar ${newPlaces.length} textos de lugar de nacimiento, matrimonio o defunción en Nominatim/OpenStreetMap. Solo se enviarán esos campos, no nombres ni IDs del árbol; comprueba que los textos no incluyan datos personales. ¿Continuar?`)) {
+        sort.value = previous;
+        return;
+      }
+      newPlaces.forEach(place => consented.add(normalizedPlaceKey(place)));
+      geocodeConsent.set(tree.id, consented);
+    }
+    listSort = next;
+    geocodingPlaces = true;
+    render();
+    try {
+      if (places.length) await geocodePlaces(places);
+    } catch (error) {
+      listSort = previous;
+      geocodingPlaces = false;
+      render();
+      throw error;
+    }
+    geocodingPlaces = false;
+    render();
+  });
+
+  const people = sortPeople(tree.persons);
+  const rows = people.map(person => {
+    const events = personEvents(person);
+    return el("li", { className: "person-row" },
+      el("div", { className: "person-summary" },
+        el("button", { className: "person-name", onclick: () => choose(person.id) }, fullName(person)),
+        el("div", { className: "muted" }, lifespan(person) || "Sin fechas")),
+      el("ul", { className: "person-events" }, events.length
+        ? events.map(event => {
+            const geo = locationFor(event);
+            return el("li", {},
+              el("strong", {}, event.label),
+              event.date && el("span", {}, event.date),
+              event.place && el("span", { className: "event-place", title: geo?.display_name || event.place }, event.place),
+              geo?.city && geo.city !== event.place && el("span", { className: "muted" }, `Ciudad: ${geo.city}`));
+          })
+        : el("li", { className: "muted" }, "Sin datos de nacimiento, matrimonio o defunción")));
+  });
+  return el("section", { className: "tree-list-view" },
+    el("div", { className: "list-toolbar" },
+      el("label", {}, "Ordenar por", sort),
+      el("span", { id: "geocode-status", className: "muted", role: "status", "aria-live": "polite" })),
+    el("p", { className: "muted list-hint" }, "Cada persona se ordena por su primer lugar disponible: nacimiento, matrimonio y, por último, defunción."),
+    el("ul", { className: "person-list list-scroll" }, rows.length
+      ? rows
+      : el("li", { className: "muted" }, "El árbol está vacío. Empieza con «+ Persona».")),
+    el("p", { className: "map-attribution" },
+      "Geocodificación: ",
+      el("a", { href: "https://www.openstreetmap.org/copyright", target: "_blank", rel: "noopener noreferrer" }, "© colaboradores de OpenStreetMap"),
+      " · ",
+      el("a", { href: "https://operations.osmfoundation.org/policies/nominatim/", target: "_blank", rel: "noopener noreferrer" }, "Nominatim")));
+}
+
+function render() {
+  const currentScroll = viewMode === "graph" ? $(".canvas") : $(".list-scroll");
+  const scroll = currentScroll && [currentScroll.scrollLeft, currentScroll.scrollTop];
+  let mainView;
+  if (viewMode === "list") {
+    mainView = renderList();
+  } else {
+    const canvas = el("div", { className: "canvas" });
+    if (tree.persons.length) {
+      canvas.append(drawGraph());
+      const setZoom = f => { zoom = Math.min(2, Math.max(0.3, zoom * f)); render(); };
+      canvas.append(el("div", { className: "zoom" }, el("button", { onclick: () => setZoom(1.25), title: "Acercar" }, "+"),
+        el("button", { onclick: () => setZoom(0.8), title: "Alejar" }, "−")));
+    } else {
+      canvas.append(el("div", { className: "box" }, "El árbol está vacío. Empieza con «+ Persona»."));
+    }
+    mainView = canvas;
+  }
+  $("#app").replaceChildren(el("div", { className: "editor" }, mainView, sidePanel()));
+  const nextScroll = viewMode === "graph" ? $(".canvas") : $(".list-scroll");
+  if (scroll && nextScroll) [nextScroll.scrollLeft, nextScroll.scrollTop] = scroll;
 }
 function choose(id) { selected = id; render(); }
 
@@ -299,6 +482,25 @@ function drawGraph() {
     g.addEventListener("keydown", e => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), choose(p.id)));
     root.append(g);
   }
+  const addButton = (x, y, title, action) => {
+    const button = svg("g", { class: "node-action", transform: `translate(${x} ${y})`, tabindex: 0, role: "button", "aria-label": title });
+    button.append(svg("title", {}, title), svg("circle", { r: 11 }), svg("text", { y: 5, "text-anchor": "middle" }, "+"));
+    const activate = e => { e.preventDefault(); e.stopPropagation(); action(); };
+    button.addEventListener("click", activate);
+    button.addEventListener("keydown", e => {
+      if (e.key === "Enter" || e.key === " ") activate(e);
+    });
+    root.append(button);
+  };
+  for (const p of tree.persons) {
+    const { x, y } = pos.get(p.id);
+    addButton(x + W / 2, y - 10, `Crear progenitor/a de ${fullName(p)}`,
+      () => personDialog(null, null, { type: "parent", person_id: p.id }));
+    addButton(x + W + 10, y + H / 2, `Crear pareja de ${fullName(p)}`,
+      () => personDialog(null, null, { type: "partner", person_id: p.id }));
+    addButton(x + W / 2, y + H + 10, `Crear hijo/a de ${fullName(p)}`,
+      () => personDialog(null, p.id));
+  }
   return root;
 }
 
@@ -357,9 +559,7 @@ function sidePanel() {
         await reload();
       }) }, "Borrar")),
     el("h3", {}, "Progenitores"), el("div", {}, chips(parents, "Sin datos")),
-    el("button", { onclick: () => personDialog(null, null, { type: "parent", person_id: p.id }) }, "+ Crear progenitor/a"),
     el("h3", {}, "Hijos"), el("div", {}, chips(children, "Ninguno")),
-    el("button", { onclick: () => personDialog(null, p.id) }, "+ Hijo/a"),
     el("h3", {}, "Parejas y matrimonios"),
     unions.map(u => {
       const other = byId(u.partner_a === p.id ? u.partner_b : u.partner_a);
@@ -377,7 +577,6 @@ function sidePanel() {
           }) }, "Borrar")));
     }),
     el("div", { className: "row" },
-      el("button", { onclick: () => personDialog(null, null, { type: "partner", person_id: p.id }) }, "+ Crear pareja"),
       el("button", { onclick: () => unionDialog(null, p.id) }, "+ Vincular pareja existente")),
     el("h3", {}, "Fotografías y documentos"), filesBlock("person_id", p.id, "photo"));
 }

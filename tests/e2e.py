@@ -34,6 +34,7 @@ stamp = int(time.time() * 1000)
 a, b = client(), client()
 mail = f"a{stamp}@ejemplo.es"
 a("/trees", expect=401)
+a("/geocode?place=M%C3%A1laga", expect=401)
 a("/register", "POST", {"email": mail, "password": "corta"}, expect=400)
 a("/register", "POST", {"email": mail, "password": "contraseña-larga"})
 b("/register", "POST", {"email": mail, "password": "contraseña-larga"}, expect=409)

@@ -1,6 +1,7 @@
 mod auth;
 mod dates;
 mod error;
+mod geocoding;
 mod gedcom;
 mod kinship;
 mod media;
@@ -22,6 +23,7 @@ use std::{collections::HashMap, path::PathBuf, sync::{Arc, Mutex}, time::Instant
 #[derive(Clone)]
 pub struct AppState {
     pub db: sqlx::MySqlPool,
+    pub geocoder: geocoding::Geocoder,
     pub upload_dir: PathBuf,
     pub secure_cookie: bool,
     /// Intentos fallidos de acceso por correo, para frenar la fuerza bruta.
@@ -53,11 +55,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let url = std::env::var("DATABASE_URL").map_err(|_| "Falta DATABASE_URL (ver .env.example)")?;
     let db = MySqlPoolOptions::new().max_connections(10).connect(&url).await?;
     sqlx::migrate!().run(&db).await?;
+    let geocoder = geocoding::Geocoder::new(
+        std::env::var("GEOCODER_URL").unwrap_or_else(|_| "https://nominatim.openstreetmap.org/search".into()),
+    )?;
 
     let upload_dir = PathBuf::from(std::env::var("UPLOAD_DIR").unwrap_or_else(|_| "data/uploads".into()));
     tokio::fs::create_dir_all(&upload_dir).await?;
     let state = AppState {
         db,
+        geocoder,
         upload_dir,
         secure_cookie: std::env::var("SECURE_COOKIE").is_ok_and(|v| v == "true"),
         failures: Default::default(),
@@ -68,6 +74,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/login", post(auth::login))
         .route("/logout", post(auth::logout))
         .route("/me", get(auth::me))
+        .route("/geocode", get(geocoding::lookup))
         .route("/trees", get(trees::list).post(trees::create))
         .route("/trees/{tree}", get(trees::show).put(trees::rename).delete(trees::remove))
         .route("/trees/{tree}/persons", post(persons::create_person))

@@ -1,0 +1,24 @@
+services:
+  db:
+    image: mysql:8.4
+    environment:
+      MYSQL_DATABASE: arbol
+      MYSQL_USER: arbol
+      MYSQL_PASSWORD: ${DB_PASSWORD:?define DB_PASSWORD}
+      MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+    volumes: [dbdata:/var/lib/mysql]
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u arbol -p$$MYSQL_PASSWORD"]
+      interval: 5s
+      retries: 30
+  app:
+    build: .
+    environment:
+      DATABASE_URL: mysql://arbol:${DB_PASSWORD}@db:3306/arbol
+    ports: ["127.0.0.1:8080:8080"]
+    volumes: [uploads:/data]
+    depends_on:
+      db: { condition: service_healthy }
+volumes:
+  dbdata:
+  uploads:
